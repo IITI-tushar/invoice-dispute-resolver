@@ -1,5 +1,6 @@
 """Run python -m backend.database to create the local invoice database."""
 
+import os
 from pathlib import Path
 from sqlite3 import Connection
 
@@ -9,7 +10,11 @@ from sqlalchemy.pool import ConnectionPoolEntry
 from .models import Base
 
 
-DATABASE_PATH = Path(__file__).resolve().with_name("invoices.sqlite3")
+DATABASE_PATH = Path(
+    os.environ.get("DATABASE_PATH") or Path(__file__).resolve().with_name("invoices.sqlite3")
+)
+# the input pack (invoice PDFs, PO workbook, contract rules); DATA_DIR overrides it (e.g. in Docker)
+DATA_DIR = Path(os.environ.get("DATA_DIR") or Path(__file__).resolve().parents[1] / "data")
 engine = create_engine(URL.create("sqlite", database=str(DATABASE_PATH)))
 
 

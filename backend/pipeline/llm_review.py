@@ -8,7 +8,7 @@ import requests
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from backend.database import create_schema, engine
+from backend.database import DATA_DIR, create_schema, engine
 from backend.models import Invoice, PurchaseOrder
 
 try:
@@ -20,7 +20,7 @@ GROQ_KEY = os.environ.get("GROQ_API_KEY") or _LOCAL_KEY
 GROQ_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 
-RULES_PDF = Path(__file__).resolve().parents[2] / "data" / "Reference_Data" / "Shared_Contract_Rules.pdf"
+RULES_PDF = DATA_DIR / "Reference_Data" / "Shared_Contract_Rules.pdf"
 RULE_HEADINGS = ["Fuel", "Price", "Quantity", "Extra charges", "Delivery SLA", "Exceptions", "Tax"]
 
 # which contract rule each check in analyze.py belongs to (missing = a records check)

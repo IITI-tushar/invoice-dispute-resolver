@@ -1,0 +1,11 @@
+.git
+.venv
+**/__pycache__
+**/node_modules
+frontend/dist
+backend/invoices.sqlite3
+backend/pipeline/groq_key.py
+.env
+code.zip
+problem-statement
+*.pdf

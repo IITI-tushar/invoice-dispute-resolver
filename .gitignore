@@ -2,3 +2,6 @@
 # local secrets
 backend/pipeline/groq_key.py
 __pycache__/
+
+# docker compose secrets
+.env

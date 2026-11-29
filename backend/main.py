@@ -1,3 +1,4 @@
+import threading
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from datetime import date, datetime
@@ -6,22 +7,25 @@ from pathlib import Path
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, selectinload
 
-from .database import create_schema, engine
-from .models import Invoice, PurchaseOrder, SourceDocument
-from .pipeline import llm_review
+from .database import DATA_DIR, create_schema, engine
+from .models import AgentRule, AgentRun, Invoice, PurchaseOrder, SourceDocument
+from .pipeline import agent, llm_review
 from .workflow import WorkflowError, allowed_actions, apply_action
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     create_schema()  # adds new tables such as action_log to an existing database
+    with Session(engine) as db:  # agent runs cut off by a restart will never finish
+        db.execute(update(AgentRun).where(AgentRun.status == "running").values(status="interrupted"))
+        db.commit()
     yield
 
 
@@ -189,10 +193,15 @@ def get_document_file(document_id: UUID, db: Annotated[Session, Depends(get_db)]
     document = db.get(SourceDocument, document_id)
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found")
-    if not Path(document.file_path).is_file():
+    path = Path(document.file_path)
+    if not path.is_file() and "data" in path.parts:
+        # ingested on another machine: re-root the part after ".../data/" onto DATA_DIR
+        last = len(path.parts) - 1 - path.parts[::-1].index("data")
+        path = DATA_DIR.joinpath(*path.parts[last + 1 :])
+    if not path.is_file():
         raise HTTPException(status_code=404, detail="File missing on disk")
     return FileResponse(
-        document.file_path,
+        path,
         filename=document.original_filename,
         content_disposition_type="inline",
     )
@@ -246,3 +255,107 @@ def run_llm_reviews(db: Annotated[Session, Depends(get_db)]) -> list[dict[str, A
     llm_review.run_all(db)
     db.commit()
     return load_llm_reviews(db)
+
+
+# ---- Rule agent (pipeline/agent.py) ----
+
+_agent_busy = threading.Lock()
+
+
+class AgentFlagResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    invoice_id: UUID | None
+    invoice_number: str
+    row: dict[str, Any]  # the query's result row for this invoice = the evidence
+
+
+class AgentRuleResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    agent_rule_id: UUID
+    name: str
+    rule: str
+    severity: int
+    constraint: str
+    why_it_matters: str | None
+    query: str
+    columns: list[str]
+    violations: list[AgentFlagResponse]
+
+
+class AgentRunResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    run_id: UUID
+    model: str
+    status: str
+    summary: str | None
+    steps: int
+    started_at: datetime
+    finished_at: datetime | None
+    rules: list[AgentRuleResponse]
+
+
+class AgentRunDetailResponse(AgentRunResponse):
+    transcript: list[dict[str, Any]]
+
+
+class AgentOverviewResponse(BaseModel):
+    running: bool
+    latest_run: AgentRunResponse | None
+    # rule-check findings per invoice number, to compare with what the agent found
+    rule_checks: dict[str, list[dict[str, Any]]]
+
+
+def _load_run(db: Session, *conditions: Any) -> AgentRun | None:
+    return db.scalar(
+        select(AgentRun)
+        .where(*conditions)
+        .options(selectinload(AgentRun.rules).selectinload(AgentRule.violations))
+        .order_by(AgentRun.started_at.desc())
+        .limit(1)
+    )
+
+
+@app.get("/agent", response_model=AgentOverviewResponse)
+def agent_overview(db: Annotated[Session, Depends(get_db)]) -> dict[str, Any]:
+    """The latest agent run: each rule as SQL with the invoices that violate it."""
+    invoices = db.scalars(select(Invoice).options(selectinload(Invoice.analyses))).all()
+    return {
+        "running": _agent_busy.locked(),
+        "latest_run": _load_run(db),
+        "rule_checks": {
+            inv.invoice_number: [{k: f.get(k) for k in ("check", "level", "message")}
+                                 for f in inv.analyses[-1].evidence] if inv.analyses else []
+            for inv in invoices
+        },
+    }
+
+
+@app.get("/agent/runs/{run_id}", response_model=AgentRunDetailResponse)
+def agent_run_detail(run_id: UUID, db: Annotated[Session, Depends(get_db)]) -> AgentRun:
+    """One run with its full transcript: every query the agent ran and what it got back."""
+    run = _load_run(db, AgentRun.run_id == run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found")
+    return run
+
+
+def _run_agent_in_background() -> None:
+    try:
+        agent.run_agent()
+    finally:
+        _agent_busy.release()
+
+
+@app.post("/agent/run", status_code=202)
+def start_agent(background: BackgroundTasks) -> dict[str, str]:
+    """Start the agent in the background (several minutes). Poll GET /agent to follow it.
+    409 if a run is already going."""
+    if not agent.GROQ_KEY:
+        raise HTTPException(status_code=400, detail="No GROQ_API_KEY configured")
+    if not _agent_busy.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="The agent is already running")
+    background.add_task(_run_agent_in_background)
+    return {"status": "started"}

@@ -148,3 +148,61 @@ class ActionLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     invoice: Mapped[Invoice] = relationship(back_populates="actions")
+
+
+class AgentRun(Base):
+    """One run of the rule agent (pipeline/agent.py) over the whole database.
+
+    ``transcript`` keeps every query the agent ran and what it returned, for audit.
+    """
+
+    __tablename__ = "agent_run"
+
+    run_id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    model: Mapped[str]
+    # running, finished, incomplete (hit the step limit), failed, interrupted
+    status: Mapped[str]
+    summary: Mapped[str | None] = mapped_column(Text)
+    steps: Mapped[int] = mapped_column(default=0)
+    transcript: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    rules: Mapped[list[AgentRule]] = relationship(back_populates="run", order_by="AgentRule.severity.desc()")
+
+
+class AgentRule(Base):
+    """One contract rule the agent turned into SQL. The query returns every violating invoice."""
+
+    __tablename__ = "agent_rule"
+
+    agent_rule_id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("agent_run.run_id"), index=True)
+    name: Mapped[str]  # short id the agent chose, e.g. fuel_cap
+    rule: Mapped[str]  # contract heading, e.g. Fuel
+    severity: Mapped[int]  # 1 can't verify, 2 rule broken / amount wrong, 3 would pay twice
+    constraint: Mapped[str] = mapped_column(Text)  # the rule as a checkable condition
+    why_it_matters: Mapped[str | None] = mapped_column(Text)
+    query: Mapped[str] = mapped_column(Text)
+    columns: Mapped[list[str]] = mapped_column(JSON, default=list)
+
+    run: Mapped[AgentRun] = relationship(back_populates="rules")
+    violations: Mapped[list[AgentFlag]] = relationship(back_populates="agent_rule")
+
+
+class AgentFlag(Base):
+    """One invoice returned by an AgentRule query. Advice only: never changes the invoice's status.
+
+    ``row`` is the query's result row for this invoice, so the evidence comes from the
+    database, not from the LLM.
+    """
+
+    __tablename__ = "agent_flag"
+
+    flag_id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    agent_rule_id: Mapped[UUID] = mapped_column(ForeignKey("agent_rule.agent_rule_id"), index=True)
+    invoice_id: Mapped[UUID | None] = mapped_column(ForeignKey("invoice.invoice_id"), index=True)
+    invoice_number: Mapped[str]
+    row: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+    agent_rule: Mapped[AgentRule] = relationship(back_populates="violations")

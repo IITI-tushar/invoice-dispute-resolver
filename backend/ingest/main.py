@@ -17,11 +17,11 @@ from pdf_parser import parse_invoice_pdf
 
 # this file runs as a script, so make the repo root importable for `backend.*`
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
-from backend.database import create_schema, engine  # noqa: E402
+from backend.database import DATA_DIR, create_schema, engine  # noqa: E402
 from backend.models import Invoice, PurchaseOrder, SourceDocument, Vendor  # noqa: E402
 
-invoice_folder = "/home/prince/Desktop/HCLTECH-hackathon/data/Invoices"
-vendor_file = "/home/prince/Desktop/HCLTECH-hackathon/data/Reference_Data/Vendor_PO_Shipment_Data.xlsx"
+invoice_folder = str(DATA_DIR / "Invoices")
+vendor_file = str(DATA_DIR / "Reference_Data" / "Vendor_PO_Shipment_Data.xlsx")
 
 
 def read_invoices(folder):

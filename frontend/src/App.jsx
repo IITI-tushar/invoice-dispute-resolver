@@ -379,6 +379,211 @@ function AiReview() {
   )
 }
 
+const RUN_STATUS = {
+  running: 'Running…',
+  finished: 'Finished',
+  incomplete: 'Hit step limit',
+  failed: 'Failed',
+  interrupted: 'Interrupted',
+}
+
+function AgentTranscript({ runId }) {
+  const [steps, setSteps] = useState(null)
+  useEffect(() => {
+    fetch(`/api/agent/runs/${runId}`)
+      .then((res) => res.json())
+      .then((run) => setSteps(run.transcript ?? []))
+      .catch(() => setSteps([]))
+  }, [runId])
+  if (!steps) return <p className="muted">Loading…</p>
+  return (
+    <ol className="transcript">
+      {steps.map((t, i) => (
+        <li key={i}>
+          <span className="muted">{t.type === 'rule' ? `record_rule ${t.name}` : t.type}</span>{' '}
+          {t.query && <code className="sql">{t.query}</code>}
+          <div className="muted">
+            {t.error && `Error: ${t.error}`}
+            {t.type === 'sql' && !t.error && `${t.row_count} row(s)`}
+            {t.type === 'rule' && !t.error && `violations: ${t.violations.join(', ') || 'none'}`}
+            {t.type === 'finish' && t.summary}
+          </div>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+function AgentRuleCard({ rule }) {
+  return (
+    <article className="card ai-invoice">
+      <header className="ai-invoice-head">
+        <LevelBadge level={rule.severity} />
+        <b>{rule.name}</b>
+        <span className="tag">Rule: {rule.rule}</span>
+        <span className="muted">
+          {rule.violations.length} invoice{rule.violations.length === 1 ? '' : 's'}
+        </span>
+      </header>
+      <p className="ai-summary">{rule.constraint}</p>
+      {rule.why_it_matters && <p className="why muted">{rule.why_it_matters}</p>}
+      {rule.violations.length > 0 ? (
+        <div className="table-wrap rule-table">
+          <table>
+            <thead>
+              <tr>
+                {rule.columns.map((c) => (
+                  <th key={c}>{c}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rule.violations.map((v) => (
+                <tr key={v.invoice_number}>
+                  {rule.columns.map((c) => (
+                    <td key={c}>{v.row[c] === null ? <i className="muted">null</i> : String(v.row[c])}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="muted">No invoice breaks this rule.</p>
+      )}
+      <details className="queries">
+        <summary>SQL</summary>
+        <pre className="sql-block">{rule.query}</pre>
+      </details>
+    </article>
+  )
+}
+
+function AgentView() {
+  const [data, setData] = useState(null)
+  const [error, setError] = useState(null)
+
+  async function load() {
+    try {
+      const res = await fetch('/api/agent')
+      if (!res.ok) throw new Error(`Server returned ${res.status}`)
+      setData(await res.json())
+      setError(null)
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  async function start() {
+    setError(null)
+    const res = await fetch('/api/agent/run', { method: 'POST' })
+    if (!res.ok) setError((await res.json()).detail ?? `Server returned ${res.status}`)
+    load()
+  }
+
+  useEffect(() => {
+    load()
+  }, [])
+
+  const run = data?.latest_run
+  const busy = Boolean(data?.running || run?.status === 'running')
+  // follow progress while a run is going
+  useEffect(() => {
+    if (!busy) return
+    const timer = setInterval(load, 3000)
+    return () => clearInterval(timer)
+  }, [busy])
+
+  if (error && !data) return <p className="error">Could not load the agent results: {error}</p>
+  if (!data) return <p>Loading agent results…</p>
+
+  const rules = run?.rules ?? []
+  const byInvoice = {}
+  for (const rule of rules) {
+    for (const v of rule.violations) {
+      ;(byInvoice[v.invoice_number] ??= []).push(rule)
+    }
+  }
+  const invoiceNumbers = Object.keys(data.rule_checks).sort()
+  const cards = [
+    { label: 'Rules turned into SQL', value: rules.length },
+    { label: 'Invoices flagged', value: `${Object.keys(byInvoice).length} / ${invoiceNumbers.length}` },
+    { label: 'Violations', value: rules.reduce((n, r) => n + r.violations.length, 0) },
+    { label: 'Run', value: run ? RUN_STATUS[run.status] ?? run.status : 'Never', small: true },
+  ]
+
+  return (
+    <section>
+      <div className="ai-toolbar">
+        <p className="muted">
+          An AI agent reads the contract, turns each rule into one SQL query over all invoices and
+          runs it read-only. Every row a query returns is a violating invoice, so the evidence comes
+          straight from the database. Flags are advice only and never change an invoice&apos;s status.
+        </p>
+        <button className="primary" onClick={start} disabled={busy}>
+          {busy ? 'Agent running…' : 'Run agent'}
+        </button>
+      </div>
+      {error && <p className="error">{error}</p>}
+
+      <div className="cards ai-cards">
+        {cards.map((card) => (
+          <div key={card.label} className="card">
+            <div className="card-label">{card.label}</div>
+            <div className={`card-value ${card.small ? 'card-value-small' : ''}`}>{card.value}</div>
+          </div>
+        ))}
+      </div>
+
+      {run?.summary && <p className="ai-summary">{run.summary}</p>}
+
+      <h2 className="section-title">Rules</h2>
+      {rules.length === 0 ? (
+        <p className="muted">{busy ? 'Rules appear here when the run finishes.' : 'No rules yet. Click “Run agent”.'}</p>
+      ) : (
+        <div className="ai-list">
+          {rules.map((rule) => (
+            <AgentRuleCard key={rule.agent_rule_id} rule={rule} />
+          ))}
+        </div>
+      )}
+
+      <h2 className="section-title">By invoice: agent vs. rule checks</h2>
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Invoice</th>
+              <th>Agent rules broken</th>
+              <th>Rule-check findings</th>
+            </tr>
+          </thead>
+          <tbody>
+            {invoiceNumbers.map((n) => (
+              <tr key={n}>
+                <td className="strong">{n}</td>
+                <td className="wrap">
+                  {(byInvoice[n] ?? []).map((r) => r.name).join(', ') || <span className="muted">none</span>}
+                </td>
+                <td className="wrap">
+                  {data.rule_checks[n].map((c) => c.check).join(', ') || <span className="muted">none</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {run && (
+        <details className="queries">
+          <summary>View every query the agent ran ({run.steps} steps)</summary>
+          <AgentTranscript runId={run.run_id} key={`${run.run_id}-${run.steps}`} />
+        </details>
+      )}
+    </section>
+  )
+}
+
 function loadUser() {
   try {
     return JSON.parse(localStorage.getItem('invoice-user')) ?? { name: '', role: 'reviewer' }
@@ -512,9 +717,13 @@ export default function App() {
         <button className={view === 'ai' ? 'active' : ''} onClick={() => setView('ai')}>
           AI review
         </button>
+        <button className={view === 'agent' ? 'active' : ''} onClick={() => setView('agent')}>
+          Agent
+        </button>
       </nav>
 
       {view === 'ai' && <AiReview />}
+      {view === 'agent' && <AgentView />}
 
       {view === 'invoices' && loading && <p>Loading invoices…</p>}
       {view === 'invoices' && error && (
