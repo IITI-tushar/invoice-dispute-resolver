@@ -21,6 +21,60 @@ function formatMoney(value, currency) {
   }).format(amount)
 }
 
+function formatDateTime(value) {
+  if (!value) return 'Not recorded'
+  return new Date(value).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+function formatStatus(status) {
+  return status.replaceAll('_', ' ')
+}
+
+function PurchaseOrder({ invoice }) {
+  const po = invoice.purchase_order
+  if (!po) return <p className="muted">No PO record for this PO / shipment.</p>
+  return (
+    <>
+      <dl>
+        <dt>Case</dt>
+        <dd>{po.case_id}</dd>
+        <dt>PO rate</dt>
+        <dd>{formatMoney(po.po_unit_rate, invoice.currency)}</dd>
+        <dt>Ordered qty</dt>
+        <dd>{po.po_quantity}</dd>
+        <dt>Received qty</dt>
+        <dd>{po.received_quantity ?? 'Not recorded'}</dd>
+        <dt>Damaged qty</dt>
+        <dd>{po.damaged_quantity ?? 'Not recorded'}</dd>
+        <dt>Due</dt>
+        <dd>{formatDateTime(po.po_due_at)}</dd>
+        <dt>Carrier delivered</dt>
+        <dd>{formatDateTime(po.carrier_delivered_at)}</dd>
+        <dt>Receiver delivered</dt>
+        <dd>{formatDateTime(po.receiver_delivered_at)}</dd>
+      </dl>
+      {po.record_note && <p className="note">Record note: {po.record_note}</p>}
+    </>
+  )
+}
+
+function Documents({ invoice }) {
+  if (invoice.documents.length === 0) return <p className="muted">No documents.</p>
+  return (
+    <ul className="documents">
+      {invoice.documents.map((doc) => (
+        <li key={doc.document_id}>
+          <a href={`/api/documents/${doc.document_id}/file`} target="_blank" rel="noreferrer">
+            {doc.original_filename}
+          </a>{' '}
+          <span className="muted">({doc.document_type})</span>
+          {doc.intake_note && <div className="muted">{doc.intake_note}</div>}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 function LevelBadge({ level }) {
   if (level === null) return <span className="badge pending">Not analysed</span>
   const { label, className } = LEVELS[level] ?? { label: `Level ${level}`, className: '' }
@@ -144,7 +198,7 @@ export default function App() {
                         </td>
                         <td className="num">{inv.quantity}</td>
                         <td className="num">{formatMoney(inv.invoice_total, inv.currency)}</td>
-                        <td>{inv.workflow_status}</td>
+                        <td>{formatStatus(inv.workflow_status)}</td>
                         <td>
                           <LevelBadge level={levelOf(inv)} />
                         </td>
@@ -178,8 +232,14 @@ export default function App() {
                                 )}
                               </div>
                               <div>
+                                <h3>PO record</h3>
+                                <PurchaseOrder invoice={inv} />
+                              </div>
+                              <div>
                                 <h3>Findings</h3>
                                 <Evidence invoice={inv} />
+                                <h3 className="spaced">Documents</h3>
+                                <Documents invoice={inv} />
                               </div>
                             </div>
                           </td>

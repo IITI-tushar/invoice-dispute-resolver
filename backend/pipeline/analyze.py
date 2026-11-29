@@ -15,6 +15,10 @@ CENT = Decimal("0.01")
 
 DUPLICATE, WRONG, CHECK = 3, 2, 1
 
+# Statuses the pipeline owns. Anything else (e.g. approved, disputed) was set by a
+# person and is left alone on re-analysis.
+AUTOMATIC_STATUSES = {"received", "needs_review", "ready_for_approval"}
+
 
 def money(value):
     return Decimal(value).quantize(CENT)
@@ -87,6 +91,19 @@ def check_against_po(invoice, po):
         ))
     return findings
 
+def check_accessorial(invoice):
+    """Contract rule: an accessorial charge needs PO approval or supporting evidence.
+
+    The PO records have no list of approved charges, so the only way to approve
+    one is a supporting document attached to the invoice.
+    """
+    if money(invoice.other_charge) <= 0:
+        return []
+    message = f"Extra charge of {money(invoice.other_charge)} has no PO approval or supporting evidence"
+    if invoice.vendor_note:
+        message += f" (note: {invoice.vendor_note})"
+    return [finding("accessorial_unapproved", WRONG, message, money(0), money(invoice.other_charge))]
+
 
 def check_totals(invoice):
     findings = []
@@ -116,6 +133,7 @@ def analyze_invoice(session, invoice):
     findings = (
         check_duplicates(session, invoice)
         + check_against_po(invoice, po)
+        + check_accessorial(invoice)
         + check_totals(invoice)
     )
     return Analysis(
@@ -132,6 +150,8 @@ def analyze_all(session):
     for invoice in session.scalars(select(Invoice).order_by(Invoice.invoice_number)):
         analysis = analyze_invoice(session, invoice)
         session.add(analysis)
+        if invoice.workflow_status in AUTOMATIC_STATUSES:
+            invoice.workflow_status = "needs_review" if analysis.critical_level > 0 else "ready_for_approval"
         results.append((invoice, analysis))
     return results
 

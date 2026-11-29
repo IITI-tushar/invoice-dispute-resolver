@@ -73,8 +73,8 @@ tr.row { cursor: pointer; }
 tr.row:hover, tr.row.open { background: var(--bg); }
 
 tr.details td { white-space: normal; background: var(--bg); }
-.detail-grid { display: grid; grid-template-columns: minmax(220px, 1fr) 2fr; gap: 24px; padding: 4px 0 8px; }
-@media (max-width: 700px) { .detail-grid { grid-template-columns: 1fr; } }
+.detail-grid { display: grid; grid-template-columns: 1fr 1fr 1.5fr; gap: 24px; padding: 4px 0 8px; }
+@media (max-width: 900px) { .detail-grid { grid-template-columns: 1fr; } }
 .detail-grid h3 { margin: 0 0 8px; font-size: 0.9rem; }
 dl { display: grid; grid-template-columns: auto auto; gap: 4px 16px; margin: 0; }
 dt { color: var(--muted); }
@@ -92,3 +92,7 @@ dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 .level-2 { background: var(--wrong-bg); color: var(--wrong-fg); }
 .level-3 { background: var(--dup-bg); color: var(--dup-fg); }
 .pending { background: var(--check-bg); color: var(--muted); }
+
+.spaced { margin-top: 20px !important; }
+.documents { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.documents a { color: var(--accent); }
