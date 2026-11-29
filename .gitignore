@@ -1,1 +1,4 @@
 .venv
+# local secrets
+backend/pipeline/groq_key.py
+__pycache__/

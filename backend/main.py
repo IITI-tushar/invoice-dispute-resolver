@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from contextlib import asynccontextmanager
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -12,10 +13,19 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from .database import engine
+from .database import create_schema, engine
 from .models import Invoice, PurchaseOrder, SourceDocument
+from .pipeline import llm_review
+from .workflow import WorkflowError, allowed_actions, apply_action
 
-app = FastAPI()
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    create_schema()  # adds new tables such as action_log to an existing database
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -60,6 +70,19 @@ class DocumentResponse(BaseModel):
     ingested_at: datetime
 
 
+class ActionLogResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    action_id: UUID
+    action: str
+    from_status: str
+    to_status: str
+    actor: str
+    role: str
+    comment: str | None
+    created_at: datetime
+
+
 class InvoiceWithAnalysisResponse(BaseModel):
     invoice_id: UUID
     vendor_id: UUID
@@ -83,6 +106,8 @@ class InvoiceWithAnalysisResponse(BaseModel):
     analysis: AnalysisResponse | None
     purchase_order: PurchaseOrderResponse | None
     documents: list[DocumentResponse]
+    actions: list[ActionLogResponse]
+    allowed_actions: list[str]
 
 
 def get_db() -> Iterator[Session]:
@@ -95,16 +120,17 @@ async def root():
     return {"message": "Hello World"}
 
 
-@app.get("/invoices", response_model=list[InvoiceWithAnalysisResponse])
-def list_invoices(db: Annotated[Session, Depends(get_db)]) -> list[dict[str, Any]]:
-    """All invoices, each joined with its vendor, analysis (null if not analysed yet),
-    matching PO record (by PO number + shipment) and source documents."""
+def load_invoices(db: Session, *conditions: Any) -> list[dict[str, Any]]:
+    """Invoices joined with vendor, analysis (null if not analysed yet), matching PO
+    record (by PO number + shipment), source documents and decision history."""
     invoices = db.scalars(
         select(Invoice)
+        .where(*conditions)
         .options(
             selectinload(Invoice.vendor),
             selectinload(Invoice.analyses),
             selectinload(Invoice.documents),
+            selectinload(Invoice.actions),
         )
         .order_by(Invoice.invoice_number)
     ).all()
@@ -121,9 +147,40 @@ def list_invoices(db: Annotated[Session, Depends(get_db)]) -> list[dict[str, Any
             "analysis": invoice.analyses[-1] if invoice.analyses else None,
             "purchase_order": purchase_orders.get((invoice.po_number, invoice.shipment_id)),
             "documents": sorted(invoice.documents, key=lambda d: d.ingested_at),
+            "actions": invoice.actions,
+            "allowed_actions": allowed_actions(invoice),
         }
         for invoice in invoices
     ]
+
+
+@app.get("/invoices", response_model=list[InvoiceWithAnalysisResponse])
+def list_invoices(db: Annotated[Session, Depends(get_db)]) -> list[dict[str, Any]]:
+    return load_invoices(db)
+
+
+class ActionRequest(BaseModel):
+    action: str
+    actor: str
+    role: str
+    comment: str | None = None
+
+
+@app.post("/invoices/{invoice_id}/actions", response_model=InvoiceWithAnalysisResponse)
+def act_on_invoice(
+    invoice_id: UUID, request: ActionRequest, db: Annotated[Session, Depends(get_db)]
+) -> dict[str, Any]:
+    """Approve, reject, dispute or hold an invoice. Logs the decision and returns the
+    updated invoice; 400 if the action isn't allowed (wrong status, role or no comment)."""
+    invoice = db.get(Invoice, invoice_id)
+    if invoice is None:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    try:
+        apply_action(db, invoice, request.action, request.actor, request.role, request.comment)
+    except WorkflowError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    db.commit()
+    return load_invoices(db, Invoice.invoice_id == invoice_id)[0]
 
 
 @app.get("/documents/{document_id}/file")
@@ -139,3 +196,53 @@ def get_document_file(document_id: UUID, db: Annotated[Session, Depends(get_db)]
         filename=document.original_filename,
         content_disposition_type="inline",
     )
+
+
+# ---- AI review (pipeline/llm_review.py) ----
+
+
+class LlmReviewResponse(BaseModel):
+    invoice_id: UUID
+    invoice_number: str
+    vendor_name: str
+    workflow_status: str
+    critical_level: int | None
+    reviewed_at: datetime | None
+    # {"model", "written_by", "summary", "findings": [...]}, null until the review has run
+    review: dict[str, Any] | None
+
+
+def load_llm_reviews(db: Session) -> list[dict[str, Any]]:
+    invoices = db.scalars(
+        select(Invoice)
+        .options(selectinload(Invoice.vendor), selectinload(Invoice.analyses))
+        .order_by(Invoice.invoice_number)
+    ).all()
+    rows = []
+    for invoice in invoices:
+        analysis = invoice.analyses[-1] if invoice.analyses else None
+        rows.append({
+            "invoice_id": invoice.invoice_id,
+            "invoice_number": invoice.invoice_number,
+            "vendor_name": invoice.vendor.legal_name,
+            "workflow_status": invoice.workflow_status,
+            "critical_level": analysis.critical_level if analysis else None,
+            "reviewed_at": analysis.llm_reviewed_at if analysis else None,
+            "review": analysis.llm_review if analysis else None,
+        })
+    return rows
+
+
+@app.get("/llm-reviews", response_model=list[LlmReviewResponse])
+def list_llm_reviews(db: Annotated[Session, Depends(get_db)]) -> list[dict[str, Any]]:
+    """The AI review of every invoice (review is null if it hasn't run since the last analysis)."""
+    return load_llm_reviews(db)
+
+
+@app.post("/llm-reviews/run", response_model=list[LlmReviewResponse])
+def run_llm_reviews(db: Annotated[Session, Depends(get_db)]) -> list[dict[str, Any]]:
+    """Run the AI review over every analysed invoice now (one LLM call per invoice with
+    findings, so this takes a while) and return the results."""
+    llm_review.run_all(db)
+    db.commit()
+    return load_llm_reviews(db)

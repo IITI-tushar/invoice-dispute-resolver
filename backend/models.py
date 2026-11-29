@@ -85,6 +85,9 @@ class Invoice(Base):
     vendor: Mapped[Vendor] = relationship(back_populates="invoices")
     analyses: Mapped[list[Analysis]] = relationship(back_populates="invoice")
     documents: Mapped[list[SourceDocument]] = relationship(back_populates="invoice")
+    actions: Mapped[list[ActionLog]] = relationship(
+        back_populates="invoice", order_by="ActionLog.created_at"
+    )
 
 
 class SourceDocument(Base):
@@ -118,5 +121,30 @@ class Analysis(Base):
     summary: Mapped[str | None] = mapped_column(Text)
     critical_level: Mapped[int]
     evidence: Mapped[list[dict[str, Any]]] = mapped_column(MutableList.as_mutable(JSON), default=list)
+    # Written by pipeline/llm_review.py on top of the rule checks above:
+    # {"model", "summary", "findings": [{check, rule, title, why_it_matters, supporting_values, written_by}]}
+    llm_review: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    llm_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     invoice: Mapped[Invoice] = relationship(back_populates="analyses")
+
+
+class ActionLog(Base):
+    """One row per decision a person takes on an invoice (approve, reject, dispute, hold).
+
+    Append-only: rows are never updated or deleted, so this is the invoice's decision history.
+    """
+
+    __tablename__ = "action_log"
+
+    action_id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    invoice_id: Mapped[UUID] = mapped_column(ForeignKey("invoice.invoice_id"), index=True)
+    action: Mapped[str]
+    from_status: Mapped[str]
+    to_status: Mapped[str]
+    actor: Mapped[str]
+    role: Mapped[str]
+    comment: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    invoice: Mapped[Invoice] = relationship(back_populates="actions")

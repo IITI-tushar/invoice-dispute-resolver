@@ -75,6 +75,318 @@ function Documents({ invoice }) {
   )
 }
 
+// mirrors backend/workflow.py: only an approver may approve or reject
+const ACTION_LABELS = { approve: 'Approve', reject: 'Reject', dispute: 'Dispute', hold: 'Put on hold' }
+const ACTION_PAST = { approve: 'approved', reject: 'rejected', dispute: 'disputed', hold: 'put on hold' }
+const APPROVER_ONLY = new Set(['approve', 'reject'])
+
+function formatTimestamp(value) {
+  // action timestamps are stored in UTC without a zone suffix
+  return formatDateTime(/[zZ]|[+-]\d\d:\d\d$/.test(value) ? value : `${value}Z`)
+}
+
+function Decision({ invoice, user, onUpdated }) {
+  const [comment, setComment] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+
+  async function act(action) {
+    if (!user.name.trim()) {
+      setError('Enter your name at the top of the page first.')
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await fetch(`/api/invoices/${invoice.invoice_id}/actions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, actor: user.name, role: user.role, comment }),
+      })
+      const body = await res.json()
+      if (!res.ok) throw new Error(body.detail ?? `Server returned ${res.status}`)
+      setComment('')
+      onUpdated(body)
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="decision">
+      <div>
+        <h3>Decision</h3>
+        {invoice.allowed_actions.length === 0 ? (
+          <p className="muted">This invoice is {formatStatus(invoice.workflow_status)}. No further actions.</p>
+        ) : (
+          <>
+            <textarea
+              rows={2}
+              placeholder="Comment (required unless approving a clean invoice)"
+              value={comment}
+              onChange={(e) => setComment(e.target.value)}
+            />
+            <div className="actions">
+              {invoice.allowed_actions.map((action) => {
+                const blocked = APPROVER_ONLY.has(action) && user.role !== 'approver'
+                return (
+                  <button
+                    key={action}
+                    className={`action-${action}`}
+                    disabled={busy || blocked}
+                    title={blocked ? 'Only an approver can do this' : ''}
+                    onClick={() => act(action)}
+                  >
+                    {ACTION_LABELS[action] ?? action}
+                  </button>
+                )
+              })}
+            </div>
+            {error && <p className="error">{error}</p>}
+          </>
+        )}
+      </div>
+      <div>
+        <h3>History</h3>
+        {invoice.actions.length === 0 ? (
+          <p className="muted">No decisions yet.</p>
+        ) : (
+          <ol className="history">
+            {invoice.actions.map((entry) => (
+              <li key={entry.action_id}>
+                <b>{entry.actor}</b> <span className="muted">({entry.role})</span> {ACTION_PAST[entry.action] ?? entry.action}:{' '}
+                {formatStatus(entry.from_status)} → <b>{formatStatus(entry.to_status)}</b>
+                <span className="muted"> · {formatTimestamp(entry.created_at)}</span>
+                {entry.comment && <div className="note">“{entry.comment}”</div>}
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+    </div>
+  )
+}
+
+const FINAL_STATUSES = new Set(['approved', 'rejected'])
+
+function sumTotals(invoices) {
+  return invoices.reduce((sum, inv) => sum + Number(inv.invoice_total), 0)
+}
+
+function Summary({ invoices }) {
+  const open = invoices.filter((inv) => !FINAL_STATUSES.has(inv.workflow_status))
+  const byStatus = (...statuses) => invoices.filter((inv) => statuses.includes(inv.workflow_status))
+
+  const cards = [
+    { label: 'Awaiting decision', items: open, tone: '' },
+    { label: 'Flagged, not decided', items: open.filter((inv) => (levelOf(inv) ?? 0) > 0), tone: 'level-2' },
+    { label: 'Ready for approval', items: byStatus('ready_for_approval'), tone: '' },
+    { label: 'Disputed / on hold', items: byStatus('disputed', 'on_hold'), tone: 'level-1' },
+    { label: 'Approved', items: byStatus('approved'), tone: 'level-0' },
+    { label: 'Rejected', items: byStatus('rejected'), tone: 'level-3' },
+  ]
+
+  const vendors = new Map()
+  for (const inv of invoices) {
+    const findings = inv.analysis?.evidence.length ?? 0
+    const v = vendors.get(inv.vendor_name) ?? { name: inv.vendor_name, invoices: 0, findings: 0, worst: 0, flagged: 0 }
+    v.invoices += 1
+    v.findings += findings
+    v.worst = Math.max(v.worst, levelOf(inv) ?? 0)
+    if (findings > 0) v.flagged += Number(inv.invoice_total)
+    vendors.set(inv.vendor_name, v)
+  }
+  const topVendors = [...vendors.values()]
+    .filter((v) => v.findings > 0)
+    .sort((a, b) => b.worst - a.worst || b.findings - a.findings || b.flagged - a.flagged)
+    .slice(0, 5)
+
+  return (
+    <section className="summary">
+      <div className="cards">
+        {cards.map((card) => (
+          <div key={card.label} className="card">
+            <div className="card-label">
+              {card.tone && <span className={`dot ${card.tone}`} />}
+              {card.label}
+            </div>
+            <div className="card-value">{card.items.length}</div>
+            <div className="card-sub">{formatMoney(sumTotals(card.items))}</div>
+          </div>
+        ))}
+      </div>
+      <div className="card vendors">
+        <div className="card-label">Vendors with the most issues</div>
+        {topVendors.length === 0 ? (
+          <p className="muted">No vendor has findings.</p>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>Vendor</th>
+                <th className="num">Invoices</th>
+                <th className="num">Findings</th>
+                <th className="num">₹ flagged</th>
+                <th>Worst</th>
+              </tr>
+            </thead>
+            <tbody>
+              {topVendors.map((v) => (
+                <tr key={v.name}>
+                  <td>{v.name}</td>
+                  <td className="num">{v.invoices}</td>
+                  <td className="num">{v.findings}</td>
+                  <td className="num">{formatMoney(v.flagged)}</td>
+                  <td>
+                    <LevelBadge level={v.worst} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </section>
+  )
+}
+
+const SOURCE_LABELS = { invoice: 'Invoice', po_shipment: 'PO / shipment', contract: 'Contract rule' }
+
+function AiFinding({ finding }) {
+  return (
+    <li className="ai-finding">
+      <div className="ai-finding-head">
+        <LevelBadge level={finding.level} />
+        <b>{finding.title}</b>
+        {finding.rule && <span className="tag">Rule: {finding.rule}</span>}
+        <span className="tag">{finding.written_by === 'llm' ? 'AI' : 'template'}</span>
+      </div>
+      <p className="why">
+        <span className="muted">Why it matters: </span>
+        {finding.why_it_matters}
+      </p>
+      {finding.supporting_values.length > 0 && (
+        <ul className="supporting">
+          {finding.supporting_values.map((v, i) => (
+            <li key={i}>
+              <span className="muted">
+                {SOURCE_LABELS[v.source] ?? v.source} · {v.field}:
+              </span>{' '}
+              {v.value ?? <i className="muted">not recorded</i>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
+  )
+}
+
+function AiReview() {
+  const [rows, setRows] = useState(null)
+  const [error, setError] = useState(null)
+  const [running, setRunning] = useState(false)
+
+  async function request(url, options) {
+    setError(null)
+    try {
+      const res = await fetch(url, options)
+      const body = await res.json()
+      if (!res.ok) throw new Error(body.detail ?? `Server returned ${res.status}`)
+      setRows(body)
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  useEffect(() => {
+    request('/api/llm-reviews')
+  }, [])
+
+  async function run() {
+    setRunning(true)
+    await request('/api/llm-reviews/run', { method: 'POST' })
+    setRunning(false)
+  }
+
+  if (error && !rows) return <p className="error">Could not load the AI review: {error}</p>
+  if (!rows) return <p>Loading AI review…</p>
+
+  const reviewed = rows.filter((r) => r.review)
+  const byAi = reviewed.filter((r) => r.review.written_by === 'llm').length
+  const explained = reviewed.reduce((n, r) => n + r.review.findings.length, 0)
+  const lastRun = reviewed.map((r) => r.reviewed_at).sort().at(-1)
+  const sorted = [...rows].sort((a, b) => (b.critical_level ?? -1) - (a.critical_level ?? -1))
+
+  const cards = [
+    { label: 'Invoices reviewed', value: `${reviewed.length} / ${rows.length}` },
+    { label: 'Written by AI', value: byAi, sub: `${reviewed.length - byAi} used template text` },
+    { label: 'Findings explained', value: explained },
+    { label: 'Last run', value: lastRun ? formatTimestamp(lastRun) : 'Never', small: true },
+  ]
+
+  return (
+    <section>
+      <div className="ai-toolbar">
+        <p className="muted">
+          The AI explains each rule-check finding in plain English, citing the contract rule and the
+          records behind it. It can't add findings or change amounts.
+        </p>
+        <button className="primary" onClick={run} disabled={running}>
+          {running ? 'Running… (about a minute)' : 'Run AI review'}
+        </button>
+      </div>
+      {error && <p className="error">{error}</p>}
+
+      <div className="cards ai-cards">
+        {cards.map((card) => (
+          <div key={card.label} className="card">
+            <div className="card-label">{card.label}</div>
+            <div className={`card-value ${card.small ? 'card-value-small' : ''}`}>{card.value}</div>
+            {card.sub && <div className="card-sub">{card.sub}</div>}
+          </div>
+        ))}
+      </div>
+
+      <div className="ai-list">
+        {sorted.map((row) => (
+          <article key={row.invoice_id} className="card ai-invoice">
+            <header className="ai-invoice-head">
+              <b>{row.invoice_number}</b>
+              <span>{row.vendor_name}</span>
+              <LevelBadge level={row.critical_level} />
+              <span className="muted">{formatStatus(row.workflow_status)}</span>
+            </header>
+            {!row.review ? (
+              <p className="muted">Not reviewed since the last analysis run. Click “Run AI review”.</p>
+            ) : (
+              <>
+                <p className="ai-summary">{row.review.summary}</p>
+                {row.review.findings.length > 0 && (
+                  <ul className="ai-findings">
+                    {row.review.findings.map((f) => (
+                      <AiFinding key={f.check} finding={f} />
+                    ))}
+                  </ul>
+                )}
+              </>
+            )}
+          </article>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+function loadUser() {
+  try {
+    return JSON.parse(localStorage.getItem('invoice-user')) ?? { name: '', role: 'reviewer' }
+  } catch {
+    return { name: '', role: 'reviewer' }
+  }
+}
+
 function LevelBadge({ level }) {
   if (level === null) return <span className="badge pending">Not analysed</span>
   const { label, className } = LEVELS[level] ?? { label: `Level ${level}`, className: '' }
@@ -108,7 +420,24 @@ export default function App() {
   const [error, setError] = useState(null)
   const [loading, setLoading] = useState(true)
   const [filter, setFilter] = useState('all')
+  const [statusFilter, setStatusFilter] = useState('all')
   const [expanded, setExpanded] = useState(null)
+  const [user, setUser] = useState(loadUser)
+  const [view, setView] = useState('invoices')
+
+  function updateUser(change) {
+    const next = { ...user, ...change }
+    setUser(next)
+    try {
+      localStorage.setItem('invoice-user', JSON.stringify(next))
+    } catch {
+      // storage unavailable; the choice just won't be remembered
+    }
+  }
+
+  function replaceInvoice(updated) {
+    setInvoices((list) => list.map((inv) => (inv.invoice_id === updated.invoice_id ? updated : inv)))
+  }
 
   useEffect(() => {
     fetch('/api/invoices')
@@ -127,9 +456,25 @@ export default function App() {
     counts[key] = (counts[key] ?? 0) + 1
   }
 
+  const statusCounts = { all: invoices.length }
+  for (const inv of invoices) {
+    statusCounts[inv.workflow_status] = (statusCounts[inv.workflow_status] ?? 0) + 1
+  }
+
   const visible = invoices
     .filter((inv) => filter === 'all' || String(levelOf(inv) ?? 'pending') === filter)
+    .filter((inv) => statusFilter === 'all' || inv.workflow_status === statusFilter)
     .sort((a, b) => (levelOf(b) ?? -1) - (levelOf(a) ?? -1))
+
+  const statusFilters = [
+    ['all', 'All'],
+    ['needs_review', 'Needs review'],
+    ['ready_for_approval', 'Ready for approval'],
+    ['on_hold', 'On hold'],
+    ['disputed', 'Disputed'],
+    ['approved', 'Approved'],
+    ['rejected', 'Rejected'],
+  ]
 
   const filters = [
     ['all', 'All'],
@@ -144,18 +489,57 @@ export default function App() {
       <header>
         <h1>Invoice Review</h1>
         <p className="muted">Each invoice with the findings from the analysis pipeline.</p>
+        <div className="user">
+          <label>
+            Acting as{' '}
+            <input
+              placeholder="Your name"
+              value={user.name}
+              onChange={(e) => updateUser({ name: e.target.value })}
+            />
+          </label>
+          <select value={user.role} onChange={(e) => updateUser({ role: e.target.value })}>
+            <option value="reviewer">Reviewer</option>
+            <option value="approver">Approver</option>
+          </select>
+        </div>
       </header>
 
-      {loading && <p>Loading invoices…</p>}
-      {error && (
+      <nav className="tabs">
+        <button className={view === 'invoices' ? 'active' : ''} onClick={() => setView('invoices')}>
+          Invoices
+        </button>
+        <button className={view === 'ai' ? 'active' : ''} onClick={() => setView('ai')}>
+          AI review
+        </button>
+      </nav>
+
+      {view === 'ai' && <AiReview />}
+
+      {view === 'invoices' && loading && <p>Loading invoices…</p>}
+      {view === 'invoices' && error && (
         <p className="error">
           Could not load invoices: {error}. Is the backend running on port 8000?
         </p>
       )}
 
-      {!loading && !error && (
+      {view === 'invoices' && !loading && !error && (
         <>
+          <Summary invoices={invoices} />
           <div className="filters">
+            <span className="filter-label">Status</span>
+            {statusFilters.map(([key, label]) => (
+              <button
+                key={key}
+                className={statusFilter === key ? 'active' : ''}
+                onClick={() => setStatusFilter(key)}
+              >
+                {label} <span className="count">{statusCounts[key] ?? 0}</span>
+              </button>
+            ))}
+          </div>
+          <div className="filters">
+            <span className="filter-label">Finding</span>
             {filters.map(([key, label]) => (
               <button
                 key={key}
@@ -242,6 +626,7 @@ export default function App() {
                                 <Documents invoice={inv} />
                               </div>
                             </div>
+                            <Decision invoice={inv} user={user} onUpdated={replaceInvoice} />
                           </td>
                         </tr>
                       )}
