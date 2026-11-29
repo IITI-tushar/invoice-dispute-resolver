@@ -1,5 +1,8 @@
 import { Fragment, useEffect, useState } from 'react'
 
+// '/api' locally; '/invoice/api' when built with VITE_BASE=/invoice/ to run under a subpath
+const API = `${import.meta.env.BASE_URL}api`
+
 // critical_level values written by backend/pipeline/analyze.py
 const LEVELS = {
   0: { label: 'Clean', className: 'level-0' },
@@ -64,7 +67,7 @@ function Documents({ invoice }) {
     <ul className="documents">
       {invoice.documents.map((doc) => (
         <li key={doc.document_id}>
-          <a href={`/api/documents/${doc.document_id}/file`} target="_blank" rel="noreferrer">
+          <a href={`${API}/documents/${doc.document_id}/file`} target="_blank" rel="noreferrer">
             {doc.original_filename}
           </a>{' '}
           <span className="muted">({doc.document_type})</span>
@@ -98,7 +101,7 @@ function Decision({ invoice, user, onUpdated }) {
     setBusy(true)
     setError(null)
     try {
-      const res = await fetch(`/api/invoices/${invoice.invoice_id}/actions`, {
+      const res = await fetch(`${API}/invoices/${invoice.invoice_id}/actions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, actor: user.name, role: user.role, comment }),
@@ -301,12 +304,12 @@ function AiReview() {
   }
 
   useEffect(() => {
-    request('/api/llm-reviews')
+    request(`${API}/llm-reviews`)
   }, [])
 
   async function run() {
     setRunning(true)
-    await request('/api/llm-reviews/run', { method: 'POST' })
+    await request(`${API}/llm-reviews/run`, { method: 'POST' })
     setRunning(false)
   }
 
@@ -390,7 +393,7 @@ const RUN_STATUS = {
 function AgentTranscript({ runId }) {
   const [steps, setSteps] = useState(null)
   useEffect(() => {
-    fetch(`/api/agent/runs/${runId}`)
+    fetch(`${API}/agent/runs/${runId}`)
       .then((res) => res.json())
       .then((run) => setSteps(run.transcript ?? []))
       .catch(() => setSteps([]))
@@ -465,7 +468,7 @@ function AgentView() {
 
   async function load() {
     try {
-      const res = await fetch('/api/agent')
+      const res = await fetch(`${API}/agent`)
       if (!res.ok) throw new Error(`Server returned ${res.status}`)
       setData(await res.json())
       setError(null)
@@ -476,7 +479,7 @@ function AgentView() {
 
   async function start() {
     setError(null)
-    const res = await fetch('/api/agent/run', { method: 'POST' })
+    const res = await fetch(`${API}/agent/run`, { method: 'POST' })
     if (!res.ok) setError((await res.json()).detail ?? `Server returned ${res.status}`)
     load()
   }
@@ -620,6 +623,104 @@ function Evidence({ invoice }) {
   )
 }
 
+// summary of the AI review + agent for the main table's "Agents" column
+function AgentsCell({ invoice }) {
+  const flags = invoice.agent_flags
+  const worst = flags.length ? Math.max(...flags.map((f) => f.severity)) : null
+  const review = invoice.llm_review
+  return (
+    <div className="agents-cell">
+      {invoice.agent_run_at === null ? (
+        <span className="muted">Agent not run</span>
+      ) : flags.length === 0 ? (
+        <span className="badge level-0">Agent: clean</span>
+      ) : (
+        <span className={`badge ${LEVELS[worst]?.className ?? ''}`} title={flags.map((f) => f.name).join(', ')}>
+          Agent: {flags.length} rule{flags.length === 1 ? '' : 's'}
+        </span>
+      )}
+      {review ? (
+        <span className="tag" title={review.summary ?? ''}>
+          {review.written_by === 'llm' ? 'AI reviewed' : 'Template review'}
+        </span>
+      ) : (
+        <span className="muted">No AI review</span>
+      )}
+    </div>
+  )
+}
+
+function InvoiceAgents({ invoice }) {
+  const review = invoice.llm_review
+  const flags = invoice.agent_flags
+  return (
+    <div className="agent-grid">
+      <div>
+        <h3>AI review</h3>
+        {!review ? (
+          <p className="muted">Not reviewed yet. Run it from the AI review tab.</p>
+        ) : (
+          <>
+            {review.summary && <p className="ai-summary">{review.summary}</p>}
+            {review.findings.length > 0 ? (
+              <ul className="ai-findings">
+                {review.findings.map((f, i) => (
+                  <AiFinding key={i} finding={f} />
+                ))}
+              </ul>
+            ) : (
+              <p className="muted">No findings to explain.</p>
+            )}
+          </>
+        )}
+      </div>
+      <div>
+        <h3>Agent flags</h3>
+        {invoice.agent_run_at !== null && invoice.agent_run_status !== 'finished' && (
+          <p className="muted">
+            From a run that ended as “{RUN_STATUS[invoice.agent_run_status] ?? invoice.agent_run_status}”,
+            so some rules may be missing.
+          </p>
+        )}
+        {invoice.agent_run_at === null ? (
+          <p className="muted">The agent has no results yet. Start a run from the Agent tab.</p>
+        ) : flags.length === 0 ? (
+          <p className="muted">
+            The agent found no broken rules (run of {formatDateTime(invoice.agent_run_at)}).
+          </p>
+        ) : (
+          <ul className="ai-findings">
+            {flags.map((f) => (
+              <li key={f.name} className="ai-finding">
+                <div className="ai-finding-head">
+                  <LevelBadge level={f.severity} />
+                  <b>{f.name}</b>
+                  <span className="tag">Rule: {f.rule}</span>
+                </div>
+                <p className="why">{f.constraint}</p>
+                {f.why_it_matters && (
+                  <p className="why">
+                    <span className="muted">Why it matters: </span>
+                    {f.why_it_matters}
+                  </p>
+                )}
+                <ul className="supporting">
+                  {Object.entries(f.row).map(([k, v]) => (
+                    <li key={k}>
+                      <span className="muted">{k}:</span>{' '}
+                      {v === null ? <i className="muted">null</i> : String(v)}
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export default function App() {
   const [invoices, setInvoices] = useState([])
   const [error, setError] = useState(null)
@@ -645,7 +746,8 @@ export default function App() {
   }
 
   useEffect(() => {
-    fetch('/api/invoices')
+    if (view !== 'invoices') return
+    fetch(`${API}/invoices`)
       .then((res) => {
         if (!res.ok) throw new Error(`Server returned ${res.status}`)
         return res.json()
@@ -653,7 +755,7 @@ export default function App() {
       .then(setInvoices)
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false))
-  }, [])
+  }, [view])
 
   const counts = { all: invoices.length }
   for (const inv of invoices) {
@@ -772,6 +874,7 @@ export default function App() {
                   <th className="num">Total</th>
                   <th>Status</th>
                   <th>Finding</th>
+                  <th>Agents</th>
                 </tr>
               </thead>
               <tbody>
@@ -795,10 +898,13 @@ export default function App() {
                         <td>
                           <LevelBadge level={levelOf(inv)} />
                         </td>
+                        <td>
+                          <AgentsCell invoice={inv} />
+                        </td>
                       </tr>
                       {open && (
                         <tr className="details">
-                          <td colSpan={8}>
+                          <td colSpan={9}>
                             <div className="detail-grid">
                               <div>
                                 <h3>Charges</h3>
@@ -835,6 +941,7 @@ export default function App() {
                                 <Documents invoice={inv} />
                               </div>
                             </div>
+                            <InvoiceAgents invoice={inv} />
                             <Decision invoice={inv} user={user} onUpdated={replaceInvoice} />
                           </td>
                         </tr>
@@ -844,7 +951,7 @@ export default function App() {
                 })}
                 {visible.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="muted">
+                    <td colSpan={9} className="muted">
                       No invoices match this filter.
                     </td>
                   </tr>

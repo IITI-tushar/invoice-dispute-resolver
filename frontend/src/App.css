@@ -200,3 +200,9 @@ button.small:disabled { opacity: 0.5; cursor: not-allowed; }
 .rule-table th { text-transform: none; letter-spacing: 0; }
 td.wrap { white-space: normal; }
 pre.sql-block { font-size: 0.8rem; background: var(--bg); padding: 10px; border-radius: 6px; white-space: pre-wrap; margin: 8px 0 0; }
+
+/* AI review + agent results on the main invoices tab */
+.agents-cell { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.agent-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; padding: 12px 0 8px; border-top: 1px solid var(--border); margin-top: 8px; }
+.agent-grid h3 { margin: 0 0 8px; font-size: 0.9rem; }
+@media (max-width: 900px) { .agent-grid { grid-template-columns: 1fr; } }

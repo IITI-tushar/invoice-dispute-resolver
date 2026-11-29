@@ -87,6 +87,17 @@ class ActionLogResponse(BaseModel):
     created_at: datetime
 
 
+class InvoiceAgentFlagResponse(BaseModel):
+    """One rule from the latest agent run that this invoice breaks."""
+
+    name: str
+    rule: str
+    severity: int
+    constraint: str
+    why_it_matters: str | None
+    row: dict[str, Any]  # the query's result row for this invoice = the evidence
+
+
 class InvoiceWithAnalysisResponse(BaseModel):
     invoice_id: UUID
     vendor_id: UUID
@@ -112,6 +123,12 @@ class InvoiceWithAnalysisResponse(BaseModel):
     documents: list[DocumentResponse]
     actions: list[ActionLogResponse]
     allowed_actions: list[str]
+    # AI review of the findings (pipeline/llm_review.py); null until it has run
+    llm_review: dict[str, Any] | None
+    # rules the latest finished agent run (pipeline/agent.py) says this invoice breaks
+    agent_flags: list[InvoiceAgentFlagResponse]
+    agent_run_at: datetime | None  # when that run started; null if no run has produced rules
+    agent_run_status: str | None  # finished, incomplete, failed, interrupted
 
 
 def get_db() -> Iterator[Session]:
@@ -141,6 +158,19 @@ def load_invoices(db: Session, *conditions: Any) -> list[dict[str, Any]]:
     purchase_orders = {
         (po.po_number, po.shipment_id): po for po in db.scalars(select(PurchaseOrder))
     }
+    # latest run with results; one still running has no rules yet and would hide the previous run
+    run = _load_run(db, AgentRun.status != "running", AgentRun.rules.any())
+    flags: dict[Any, list[dict[str, Any]]] = {}
+    for rule in run.rules if run else []:
+        for flag in rule.violations:
+            flags.setdefault(flag.invoice_id or flag.invoice_number, []).append({
+                "name": rule.name,
+                "rule": rule.rule,
+                "severity": rule.severity,
+                "constraint": rule.constraint,
+                "why_it_matters": rule.why_it_matters,
+                "row": flag.row,
+            })
     return [
         {
             **{field: getattr(invoice, field) for field in InvoiceWithAnalysisResponse.model_fields
@@ -153,6 +183,10 @@ def load_invoices(db: Session, *conditions: Any) -> list[dict[str, Any]]:
             "documents": sorted(invoice.documents, key=lambda d: d.ingested_at),
             "actions": invoice.actions,
             "allowed_actions": allowed_actions(invoice),
+            "llm_review": invoice.analyses[-1].llm_review if invoice.analyses else None,
+            "agent_flags": flags.get(invoice.invoice_id) or flags.get(invoice.invoice_number, []),
+            "agent_run_at": run.started_at if run else None,
+            "agent_run_status": run.status if run else None,
         }
         for invoice in invoices
     ]

@@ -7,13 +7,17 @@ services:
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
     ports:
-      - "${BACKEND_PORT:-7998}:8000"  # API directly, e.g. /docs
+      # API directly, e.g. /docs; localhost only, the UI reaches it through the frontend
+      - "127.0.0.1:${BACKEND_PORT:-7998}:8000"
     volumes:
       - db:/app/db
     restart: unless-stopped
 
   frontend:
-    build: ./frontend
+    build:
+      context: ./frontend
+      args:
+        VITE_BASE: ${BASE_PATH:-/}  # e.g. /invoice/ when served under a subpath
     ports:
       - "${FRONTEND_PORT:-7999}:80"
     depends_on:

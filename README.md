@@ -73,6 +73,24 @@ The UI runs on http://localhost:7999 and the API on http://localhost:7998 (docs 
 
 `DATA_DIR` and `DATABASE_PATH` point the backend at the data pack and the SQLite file. Docker sets both; locally they default to `data/` and `backend/invoices.sqlite3`.
 
+### Behind another nginx, under a subpath
+
+To serve the app at `https://<host>/invoice/` from an nginx that already runs another site, set `BASE_PATH=/invoice/` in `.env`, run `docker compose up -d --build`, and add this to that nginx's `server` block:
+
+```nginx
+location = /invoice { return 301 /invoice/; }
+
+location ^~ /invoice/ {
+    proxy_pass http://host.docker.internal:7999/;   # trailing slash strips /invoice
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 600s;                       # "Run AI review" waits for every LLM call
+}
+```
+
+`BASE_PATH` is baked into the frontend at build time, so rebuild after changing it.
+
 ## Project layout
 
 ```

@@ -1,27 +1,3 @@
-"""Rule agent: an LLM turns each contract rule into SQL and finds every invoice that breaks it.
-
-    python -m backend.pipeline.agent
-
-Separate from analyze.py (fixed rule checks written by hand) and llm_review.py (explains
-those checks). Here the LLM reads the contract, explores the data, and for each rule writes
-ONE query that returns every violating invoice across the whole database. Its tools:
-
-    run_sql(query)        explore: read-only SELECT on invoice, purchase_order, vendor, source_document
-    record_rule(...)      save a rule as a query; the code runs it and every row is a violation
-    finish(summary)       end the run
-
-The violations are exactly the rows the query returns, with the row as evidence - the LLM
-can't invent a violation, only write a wrong query, and the query is shown for review.
-
-Safety:
-  * the agent gets its own connection, opened read-only (mode=ro), so writes fail in SQLite
-  * an SQLite authorizer allows only SELECT and only on the four tables above - it can't
-    see the analysis, action log or its own tables, so it reasons from the source data
-  * one statement per call, a row cap and a time limit per query
-
-Results are stored in agent_run / agent_rule / agent_flag. Flags are advice and never change
-an invoice's status. Data goes to Groq like llm_review.py.
-"""
 
 import json
 import re
