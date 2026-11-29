@@ -1,21 +1,3 @@
-"""AI review: explain every finding on every invoice in plain English.
-
-    python -m backend.pipeline.analyze       # first: rule checks fill the analysis table
-    python -m backend.pipeline.llm_review    # then: adds the AI review to the same rows
-
-Builds on the `analysis` rows that analyze.py wrote - it never decides what is wrong.
-For each invoice the LLM gets:
-    system prompt -> the contract rules (read from Shared_Contract_Rules.pdf)
-    message       -> the invoice row, its PO / shipment row and the rule-check findings
-
-The LLM only writes the title, "why it matters" and a one-line summary. Rules, amounts and
-supporting values are copied from the db rows, never from the LLM, and it can't add findings.
-If the LLM is unavailable or fails, template text is used, so a run never breaks.
-
-Saves into analysis.llm_review / analysis.llm_reviewed_at. analyze.py recreates the analysis
-rows, so run this again after every analyze.py run.
-"""
-
 import json
 import os
 from datetime import datetime, timezone
