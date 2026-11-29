@@ -1,0 +1,122 @@
+from __future__ import annotations
+
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+from uuid import UUID, uuid4
+
+from sqlalchemy import JSON, DateTime, ForeignKey, Numeric, String, Text, UniqueConstraint, func
+from sqlalchemy.ext.mutable import MutableList
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, synonym
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Vendor(Base):
+    __tablename__ = "vendor"
+
+    vendor_id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    vendor_code: Mapped[str] = mapped_column(unique=True)
+    legal_name: Mapped[str]
+
+    invoices: Mapped[list[Invoice]] = relationship(back_populates="vendor")
+    purchase_orders: Mapped[list[PurchaseOrder]] = relationship(back_populates="vendor")
+
+
+class PurchaseOrder(Base):
+    """One PO/shipment row from Vendor_PO_Shipment_Data.xlsx. Amounts are in INR.
+
+    Reference data only: invoice-side values are kept as recorded in the workbook,
+    and ``invoice_number`` is a plain value rather than a link to ``invoice``.
+    """
+
+    __tablename__ = "purchase_order"
+    __table_args__ = (UniqueConstraint("po_number", "shipment_id"),)
+
+    purchase_order_id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    vendor_id: Mapped[UUID] = mapped_column(ForeignKey("vendor.vendor_id"), index=True)
+    case_id: Mapped[str] = mapped_column(unique=True)
+    invoice_number: Mapped[str | None]
+    po_number: Mapped[str]
+    shipment_id: Mapped[str]
+    po_unit_rate: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    invoice_unit_rate: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    po_quantity: Mapped[int]
+    invoice_quantity: Mapped[int | None]
+    received_quantity: Mapped[int | None]
+    damaged_quantity: Mapped[int | None]
+    po_due_at: Mapped[datetime | None]
+    carrier_delivered_at: Mapped[datetime | None]
+    receiver_delivered_at: Mapped[datetime | None]
+    line_haul: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    fuel_surcharge: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    other_charge: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    gst_on_invoice: Mapped[Decimal | None] = mapped_column(Numeric(18, 2))
+    record_note: Mapped[str | None] = mapped_column(Text)
+
+    vendor: Mapped[Vendor] = relationship(back_populates="purchase_orders")
+
+
+class Invoice(Base):
+    __tablename__ = "invoice"
+    __table_args__ = (UniqueConstraint("vendor_id", "invoice_number"),)
+
+    invoice_id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    vendor_id: Mapped[UUID] = mapped_column(ForeignKey("vendor.vendor_id"))
+    invoice_number: Mapped[str]
+    invoice_date: Mapped[date | None]
+    po_number: Mapped[str | None]
+    shipment_id: Mapped[str | None]
+    currency: Mapped[str | None] = mapped_column(String(3))
+    quantity: Mapped[int]
+    unit_rate: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    line_haul: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    fuel_surcharge: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    other_charge: Mapped[Decimal] = mapped_column(Numeric(18, 2), default=Decimal("0.00"))
+    subtotal: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    gst: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    invoice_total: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    billed_total = synonym("invoice_total")
+    workflow_status: Mapped[str] = mapped_column(default="received")
+    vendor_note: Mapped[str | None] = mapped_column(Text)
+
+    vendor: Mapped[Vendor] = relationship(back_populates="invoices")
+    analyses: Mapped[list[Analysis]] = relationship(back_populates="invoice")
+    documents: Mapped[list[SourceDocument]] = relationship(back_populates="invoice")
+
+
+class SourceDocument(Base):
+    __tablename__ = "source_document"
+
+    document_id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    invoice_id: Mapped[UUID | None] = mapped_column(ForeignKey("invoice.invoice_id"), index=True)
+    document_type: Mapped[str]
+    original_filename: Mapped[str]
+    file_path: Mapped[str]
+    # set per file, e.g. a copy that arrived through a second channel
+    intake_note: Mapped[str | None] = mapped_column(Text)
+    ingested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    invoice: Mapped[Invoice | None] = relationship(back_populates="documents")
+
+
+class Contract(Base):
+    __tablename__ = "contract"
+
+    contract_id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    document_id: Mapped[UUID] = mapped_column(ForeignKey("source_document.document_id"), index=True)
+    document: Mapped[SourceDocument] = relationship()
+
+
+class Analysis(Base):
+    __tablename__ = "analysis"
+
+    analysis_id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    invoice_id: Mapped[UUID] = mapped_column(ForeignKey("invoice.invoice_id"), index=True)
+    summary: Mapped[str | None] = mapped_column(Text)
+    critical_level: Mapped[int]
+    evidence: Mapped[list[dict[str, Any]]] = mapped_column(MutableList.as_mutable(JSON), default=list)
+
+    invoice: Mapped[Invoice] = relationship(back_populates="analyses")
